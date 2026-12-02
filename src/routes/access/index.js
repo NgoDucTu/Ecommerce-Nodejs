@@ -11,6 +11,8 @@ router.post("/shop/sign-up", asyncHandle(accessControllers.signUp));
 
 router.post("/shop/login", asyncHandle(accessControllers.login));
 
+router.post("/shop/refresh-token", asyncHandle(accessControllers.refreshToken));
+
 // authentication
 router.use(authentication);
 // logout

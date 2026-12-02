@@ -2,7 +2,7 @@
 
 import jwt from "jsonwebtoken";
 import { asyncHandle } from "../helpers/asyncHandler.js";
-import { AuthFailureError, NotFoundError } from "../core/error.response.js";
+import { AuthFailureError } from "../core/error.response.js";
 import keyTokenServices from "../services/keyToken.services.js";
 
 const HEADER = {
@@ -12,12 +12,12 @@ const HEADER = {
 };
 
 export const createTokenPair = async (payload, publicKey, privateKey) => {
-  const accessToken = jwt.sign(payload, privateKey, {
+  const accessToken = jwt.sign({ ...payload, tokenType: "access" }, privateKey, {
     algorithm: "RS256",
     expiresIn: "2 days",
   });
 
-  const refreshToken = jwt.sign(payload, privateKey, {
+  const refreshToken = jwt.sign({ ...payload, tokenType: "refresh" }, privateKey, {
     algorithm: "RS256",
     expiresIn: "7 days",
   });
@@ -28,29 +28,35 @@ export const createTokenPair = async (payload, publicKey, privateKey) => {
   return { accessToken, refreshToken };
 };
 
-export const authentication = asyncHandle(async (req, res, next) => {
-  /* 
-    1, Check userId in header
-    2, Check ketStore Db with userId
-    3, Check authoriztion
-    4, Decode User by AT -> next() or throw err
-  */
-
-  const userId = req.header(HEADER.CLIENT_ID);
-  if (!userId) throw new AuthFailureError("Invalid request");
-
-  const keyStore = await keyTokenServices.findByUserId(userId);
-  if (!keyStore) throw new NotFoundError("keyStore not found");
-
-  const accessToken = req.header(HEADER.AUTHORIZATION);
-  if (!accessToken) throw new AuthFailureError("Invalid request");
+export const verifyToken = (token, publicKey) => {
   try {
-    const decodeUser = jwt.verify(accessToken, keyStore.publicKey);
-    if (userId !== decodeUser.userId)
-      throw new AuthFailureError("Invalid UserId");
-    req.keyStore = keyStore;
-    return next();
+    return jwt.verify(token, publicKey, { algorithms: ["RS256"] });
   } catch (error) {
+    if (error instanceof jwt.JsonWebTokenError) {
+      throw new AuthFailureError("Invalid or expired token");
+    }
     throw error;
   }
+};
+
+export const authentication = asyncHandle(async (req, res, next) => {
+  const userId = req.header(HEADER.CLIENT_ID);
+  const authorization = req.header(HEADER.AUTHORIZATION);
+  const accessToken = authorization?.replace(/^Bearer\s+/i, "");
+  if (!userId || !/^[a-f\d]{24}$/i.test(userId) || !accessToken) {
+    throw new AuthFailureError("Invalid request");
+  }
+
+  const keyStore = await keyTokenServices.findByUserId(userId);
+  if (!keyStore || accessToken === keyStore.refreshToken) {
+    throw new AuthFailureError("Invalid access token");
+  }
+
+  const claims = verifyToken(accessToken, keyStore.publicKey);
+  if (claims.userId !== userId ||
+      (claims.tokenType !== undefined && claims.tokenType !== "access")) {
+    throw new AuthFailureError("Invalid access token");
+  }
+  req.keyStore = keyStore;
+  return next();
 });

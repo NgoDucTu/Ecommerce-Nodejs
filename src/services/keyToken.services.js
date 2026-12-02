@@ -6,25 +6,12 @@ import keytokenModel from "../models/keytoken.model.js";
 class KeyTokenService {
   // mỗi shop chỉ có 1 bản ghi key: tạo mới hoặc ghi đè
   createKeyToken = async ({ userId, publicKey, refreshToken }) => {
-    try {
-      const filter = { user: userId },
-        update = {
-          publicKey,
-          refreshTokensUsed: [],
-          refreshToken,
-        },
-        options = { upsert: true, new: true };
-
-      const tokens = await keytokenModel.findOneAndUpdate(
-        filter,
-        update,
-        options,
-      );
-
-      return tokens ? tokens.publicKey : null;
-    } catch (error) {
-      return error;
-    }
+    const tokens = await keytokenModel.findOneAndUpdate(
+      { user: userId },
+      { publicKey, refreshTokensUsed: [], refreshToken },
+      { upsert: true, returnDocument: "after" },
+    );
+    return tokens?.publicKey;
   };
 
   findByUserId = async (userId) => {
@@ -35,6 +22,24 @@ class KeyTokenService {
 
   removeKeyById = async (id) => {
     return await keytokenModel.deleteOne({ _id: id });
+  };
+
+  findByRefreshToken = (refreshToken) => {
+    return keytokenModel.findOne({ refreshToken }).lean();
+  };
+
+  rotateRefreshToken = ({ keyStoreId, previousRefreshToken, publicKey, refreshToken }) => {
+    return keytokenModel.updateOne(
+      { _id: keyStoreId, refreshToken: previousRefreshToken },
+      {
+        $set: { publicKey, refreshToken },
+        $addToSet: { refreshTokensUsed: previousRefreshToken },
+      },
+    );
+  };
+
+  revokeByUsedRefreshToken = (refreshToken) => {
+    return keytokenModel.deleteOne({ refreshTokensUsed: refreshToken });
   };
 }
 

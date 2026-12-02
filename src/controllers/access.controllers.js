@@ -24,6 +24,13 @@ class AccessController {
       metadata: await accessServices.logout({ keyStore: req.keyStore }),
     }).send(res);
   };
+
+  refreshToken = async (req, res) => {
+    new SuccessResponse({
+      message: "Token refreshed",
+      metadata: await accessServices.handleRefreshToken(req.body ?? {}),
+    }).send(res);
+  };
 }
 
 export default new AccessController();

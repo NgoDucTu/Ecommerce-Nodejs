@@ -2,15 +2,17 @@
 
 import crypto from "node:crypto";
 import bcrypt from "bcrypt";
+import { promisify } from "node:util";
 import shopModel from "../models/shop.model.js";
 import KeyTokenService from "./keyToken.services.js";
-import { createTokenPair } from "../auth/authUtils.js";
+import { createTokenPair, verifyToken } from "../auth/authUtils.js";
 import { RoleShop } from "../common/constant.js";
 import getInfoData from "../utils/index.js";
 import {
   AuthFailureError,
   BadRequestError,
   ConflictRequestError,
+  ForbiddenError,
   InternalServerError,
 } from "../core/error.response.js";
 import { findByEmail } from "./shop.services.js";
@@ -18,23 +20,26 @@ import { findByEmail } from "./shop.services.js";
 const SALT_ROUNDS = 10;
 const SHOP_PUBLIC_FIELDS = ["_id", "name", "email"];
 
+const generateRsaKeyPair = promisify(crypto.generateKeyPair);
 const generateKeyPair = () =>
-  crypto.generateKeyPairSync("rsa", {
+  generateRsaKeyPair("rsa", {
     modulusLength: 4096,
     publicKeyEncoding: { type: "pkcs1", format: "pem" },
     privateKeyEncoding: { type: "pkcs1", format: "pem" },
   });
 
-// tạo cặp key mới, ký AT/RT và lưu publicKey + refreshToken cho shop
-const issueTokens = async (shop) => {
-  const { publicKey, privateKey } = generateKeyPair();
-
+const signShopTokens = async (shop) => {
+  const { publicKey, privateKey } = await generateKeyPair();
   const tokens = await createTokenPair(
     { userId: shop._id, email: shop.email },
     publicKey,
     privateKey,
   );
+  return { publicKey, tokens };
+};
 
+const issueTokens = async (shop) => {
+  const { publicKey, tokens } = await signShopTokens(shop);
   const savedPublicKey = await KeyTokenService.createKeyToken({
     userId: shop._id,
     publicKey,
@@ -91,9 +96,43 @@ class AccessService {
   };
 
   logout = async ({ keyStore }) => {
-    const delKey = await KeyTokenService.removeKeyById(keyStore._id);
-    console.log("Delete key", keyStore);
-    return delKey;
+    return KeyTokenService.removeKeyById(keyStore._id);
+  };
+
+  handleRefreshToken = async ({ refreshToken } = {}) => {
+    if (typeof refreshToken !== "string" || !refreshToken) {
+      throw new BadRequestError("Refresh token is required");
+    }
+
+    const keyStore = await KeyTokenService.findByRefreshToken(refreshToken);
+    if (keyStore) {
+      const claims = verifyToken(refreshToken, keyStore.publicKey);
+      if (claims.userId !== String(keyStore.user) ||
+          (claims.tokenType !== undefined && claims.tokenType !== "refresh")) {
+        throw new AuthFailureError("Invalid refresh token");
+      }
+
+      const shop = await shopModel.findById(keyStore.user).select("email").lean();
+      if (!shop) throw new AuthFailureError("Invalid refresh token");
+
+      const { publicKey, tokens } = await signShopTokens(shop);
+      const result = await KeyTokenService.rotateRefreshToken({
+        keyStoreId: keyStore._id,
+        previousRefreshToken: refreshToken,
+        publicKey,
+        refreshToken: tokens.refreshToken,
+      });
+      if (result.modifiedCount === 1) {
+        return { user: { userId: shop._id, email: shop.email }, tokens };
+      }
+    }
+
+    // Lookup and deletion share the same condition so a fresh login is safe.
+    const result = await KeyTokenService.revokeByUsedRefreshToken(refreshToken);
+    if (result.deletedCount === 1) {
+      throw new ForbiddenError("Refresh token already used. Please log in again");
+    }
+    throw new AuthFailureError("Invalid refresh token");
   };
 }
 

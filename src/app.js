@@ -2,7 +2,6 @@ import express from "express";
 import morgan from "morgan";
 import helmet from "helmet";
 import compression from "compression";
-import "./dbs/init.mongodb.js";
 import router from "./routes/index.js";
 
 const app = express();
